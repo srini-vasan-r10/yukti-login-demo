@@ -12,7 +12,7 @@
 var SESSION_HOURS = 12;
 var MAX_FAILS = 5;
 var FAIL_WINDOW_SEC = 900;
-var HASH_ROUNDS = 2000;
+var HASH_ROUNDS = 300;
 
 function doGet() {
   return json_({ ok: true, service: 'yukti-login-demo' });
@@ -30,6 +30,7 @@ function doPost(e) {
       case 'logout': return json_(logout_(body));
       case 'register': return json_(register_(body));
       case 'myRegistrations': return json_(myRegs_(body));
+      case 'adminData': return json_(adminData_(body));
       case 'createOrder': return json_(createOrder_(body));
       case 'verifyPayment': return json_(verifyPayment_(body));
       default: return json_({ ok: false, error: 'Unknown action' });
@@ -45,13 +46,14 @@ function json_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
 }
 function props_() { return PropertiesService.getScriptProperties(); }
-function ss_() { return SpreadsheetApp.openById(props_().getProperty('SHEET_ID')); }
+var SS_ = null;
+function ss_() { if (!SS_) SS_ = SpreadsheetApp.openById(props_().getProperty('SHEET_ID')); return SS_; }
 function sheet_(name) {
   var ss = ss_();
   var sh = ss.getSheetByName(name);
   if (!sh) {
     var heads = {
-      Users: ['user_id', 'name', 'email', 'phone', 'college', 'salt', 'pass_hash', 'created_at', 'last_login'],
+      Users: ['user_id', 'name', 'email', 'phone', 'college', 'salt', 'pass_hash', 'created_at', 'last_login', 'role'],
       Sessions: ['token_hash', 'user_id', 'created_at', 'expires_at'],
       Registrations: ['reg_id', 'user_id', 'event', 'team_members', 'amount_inr', 'status', 'order_id', 'payment_id', 'delegate_id', 'created_at', 'paid_at'],
       Log: ['time', 'level', 'action', 'detail']
@@ -70,8 +72,11 @@ function sha256_(s) {
 }
 function hashPw_(salt, pw) {
   var pepper = props_().getProperty('PEPPER') || '';
-  var h = salt + pw + pepper;
-  for (var i = 0; i < HASH_ROUNDS; i++) h = sha256_(h + salt);
+  var key = salt + pepper;
+  var h = pw;
+  for (var i = 0; i < HASH_ROUNDS; i++) {
+    h = hex_(Utilities.computeHmacSha256Signature(h, key));
+  }
   return h;
 }
 function safeEq_(a, b) {
@@ -112,8 +117,8 @@ function userFromToken_(token) {
   var us = sheet_('Users');
   var urow = findRow_(us, 1, r[1]);
   if (!urow) return null;
-  var u = us.getRange(urow, 1, 1, 9).getValues()[0];
-  return { user_id: u[0], name: u[1], email: u[2], phone: u[3], college: u[4] };
+  var u = us.getRange(urow, 1, 1, 10).getValues()[0];
+  return { user_id: u[0], name: u[1], email: u[2], phone: u[3], college: u[4], role: String(u[9] || 'user') };
 }
 function clean_(s, max) { return String(s || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, max || 100); }
 function safeCell_(s) { return /^[=+\-@]/.test(s) ? "'" + s : s; } // block spreadsheet formula injection
@@ -129,10 +134,10 @@ function signup_(b) {
     if (findRow_(us, 3, email)) return { ok: false, error: 'Email already registered' };
     var uid = 'U' + ('00000' + (us.getLastRow())).slice(-5);
     var salt = Utilities.getUuid();
-    us.appendRow([uid, safeCell_(name), email, safeCell_(phone), safeCell_(college), salt, hashPw_(salt, pw), new Date(), new Date()]);
+    us.appendRow([uid, safeCell_(name), email, safeCell_(phone), safeCell_(college), salt, hashPw_(salt, pw), new Date(), new Date(), 'user']);
     var token = newSession_(uid);
     log_('info', 'signup', uid);
-    return { ok: true, token: token, user: { user_id: uid, name: name, email: email } };
+    return { ok: true, token: token, user: { user_id: uid, name: name, email: email, role: 'user' } };
   });
 }
 
@@ -146,8 +151,14 @@ function login_(b) {
   var row = findRow_(us, 3, email);
   var ok = false, u;
   if (row) {
-    u = us.getRange(row, 1, 1, 9).getValues()[0];
+    u = us.getRange(row, 1, 1, 10).getValues()[0];
     ok = safeEq_(hashPw_(String(u[5]), pw), String(u[6]));
+  }
+  var role = ok ? String(u[9] || 'user') : '';
+  var mode = String(b.mode || 'user');
+  if (ok && mode === 'admin' && role !== 'admin') ok = false;   // not an admin: same generic error
+  if (ok && mode !== 'admin' && role === 'admin') {
+    return { ok: false, error: 'Admin accounts must use the Admin login page.' };
   }
   if (!ok) {
     cache.put(key, String(fails + 1), FAIL_WINDOW_SEC);
@@ -158,7 +169,7 @@ function login_(b) {
     us.getRange(row, 9).setValue(new Date());
     var token = newSession_(u[0]);
     log_('info', 'login', u[0]);
-    return { ok: true, token: token, user: { user_id: u[0], name: u[1], email: u[2], phone: u[3], college: u[4] } };
+    return { ok: true, token: token, user: { user_id: u[0], name: u[1], email: u[2], phone: u[3], college: u[4], role: role } };
   });
 }
 
@@ -260,4 +271,22 @@ function verifyPayment_(b) {
     log_('info', 'paid', r[0] + ' ' + did);
     return { ok: true, delegate_id: did };
   });
+}
+
+/* ---------- admin ---------- */
+// Admin is decided only by the "role" column in the Users sheet (only the sheet owner can edit it).
+function adminData_(b) {
+  var u = userFromToken_(b.token);
+  if (!u) return { ok: false, error: 'Session expired', expired: true };
+  if (u.role !== 'admin') { log_('warn', 'adminData', 'denied ' + u.user_id); return { ok: false, error: 'Admin only' }; }
+  var us = sheet_('Users'), rs = sheet_('Registrations');
+  var users = [], regs = [], paid = 0, revenue = 0;
+  if (us.getLastRow() >= 2) us.getRange(2, 1, us.getLastRow() - 1, 10).getValues().forEach(function (r) {
+    users.push({ user_id: r[0], name: r[1], email: r[2], college: r[4], created_at: r[7], last_login: r[8], role: r[9] || 'user' });
+  });
+  if (rs.getLastRow() >= 2) rs.getRange(2, 1, rs.getLastRow() - 1, 11).getValues().forEach(function (r) {
+    regs.push({ reg_id: r[0], user_id: r[1], event: r[2], amount_inr: r[4], status: r[5], delegate_id: r[8], created_at: r[9] });
+    if (r[5] === 'PAID') { paid++; revenue += Number(r[4]); }
+  });
+  return { ok: true, stats: { users: users.length, registrations: regs.length, paid: paid, revenue_inr: revenue }, users: users, registrations: regs };
 }
