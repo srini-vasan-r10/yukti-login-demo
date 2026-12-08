@@ -39,11 +39,16 @@ hr{border:0;border-top:1px solid var(--line);margin:18px 0}
 <p class="sub">Login system demo &middot; Apps Script + Google Sheet</p>
 
 <div class="card" id="auth">
-  <div class="tabs"><button id="tLogin" class="on">Log in</button><button id="tSignup">Sign up</button></div>
+  <div class="tabs"><button id="tLogin" class="on">Log in</button><button id="tSignup">Sign up</button><button id="tAdmin">Admin</button></div>
   <form id="fLogin">
     <label>Email</label><input id="lEmail" type="email" autocomplete="email" required>
     <label>Password</label><input id="lPass" type="password" autocomplete="current-password" required>
     <button class="btn" id="bLogin">Log in</button>
+  </form>
+  <form id="fAdmin" class="hide">
+    <label>Admin email</label><input id="aEmail" type="email" autocomplete="email" required>
+    <label>Admin password</label><input id="aPass" type="password" autocomplete="current-password" required>
+    <button class="btn" id="bAdmin">Admin log in</button>
   </form>
   <form id="fSignup" class="hide">
     <label>Full name</label><input id="sName" required maxlength="80">
@@ -54,6 +59,14 @@ hr{border:0;border-top:1px solid var(--line);margin:18px 0}
     <button class="btn" id="bSignup">Create account</button>
   </form>
   <div class="msg" id="authMsg"></div>
+</div>
+
+<div class="card hide" id="adminDash" style="max-width:720px">
+  <div class="row"><p class="hi" id="aHello"></p><button class="btn alt" id="bAOut" style="width:auto;margin:0;padding:8px 14px">Log out</button></div>
+  <hr>
+  <div id="aStats" class="row" style="flex-wrap:wrap"></div>
+  <b style="display:block;margin-top:14px">Users</b><div id="aUsers"></div>
+  <b style="display:block;margin-top:14px">Registrations</b><div id="aRegs"></div>
 </div>
 
 <div class="card hide" id="dash">
@@ -84,10 +97,10 @@ async function api(action,data){
   return r.json();
 }
 function msg(el,t,cls){el.textContent=t||'';el.className='msg '+(cls||'')}
-function show(on){$('auth').classList.toggle('hide',on);$('dash').classList.toggle('hide',!on)}
+function show(on,admin){$('auth').classList.toggle('hide',on);$('dash').classList.toggle('hide',!(on&&!admin));$('adminDash').classList.toggle('hide',!(on&&admin))}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-$('tLogin').onclick=()=>{$('fLogin').classList.remove('hide');$('fSignup').classList.add('hide');$('tLogin').classList.add('on');$('tSignup').classList.remove('on');msg($('authMsg'))}
-$('tSignup').onclick=()=>{$('fSignup').classList.remove('hide');$('fLogin').classList.add('hide');$('tSignup').classList.add('on');$('tLogin').classList.remove('on');msg($('authMsg'))}
+function tab(name){['Login','Signup','Admin'].forEach(n=>{$('f'+n).classList.toggle('hide',n!==name);$('t'+n).classList.toggle('on',n===name)});msg($('authMsg'))}
+$('tLogin').onclick=()=>tab('Login');$('tSignup').onclick=()=>tab('Signup');$('tAdmin').onclick=()=>tab('Admin');
 async function submitAuth(btn,action,data){
   btn.disabled=true;msg($('authMsg'),'Please wait...');
   try{const r=await api(action,data);
@@ -95,10 +108,20 @@ async function submitAuth(btn,action,data){
     token=r.token;localStorage.setItem('y27_token',token);await enter(r.user);
   }catch(e){msg($('authMsg'),'Network error. Try again.','err')}finally{btn.disabled=false}
 }
-$('fLogin').onsubmit=e=>{e.preventDefault();submitAuth($('bLogin'),'login',{email:$('lEmail').value,password:$('lPass').value})}
+$('fLogin').onsubmit=e=>{e.preventDefault();submitAuth($('bLogin'),'login',{mode:'user',email:$('lEmail').value,password:$('lPass').value})}
+$('fAdmin').onsubmit=e=>{e.preventDefault();submitAuth($('bAdmin'),'login',{mode:'admin',email:$('aEmail').value,password:$('aPass').value})}
 $('fSignup').onsubmit=e=>{e.preventDefault();submitAuth($('bSignup'),'signup',{name:$('sName').value,email:$('sEmail').value,phone:$('sPhone').value,college:$('sCollege').value,password:$('sPass').value})}
 async function enter(user){
+  if(user.role==='admin'){$('aHello').textContent='Admin: '+user.name;show(true,true);await loadAdmin();return}
   $('hello').textContent='Hi, '+user.name;show(true);await loadRegs();
+}
+async function loadAdmin(){
+  const r=await api('adminData');
+  if(!r.ok){if(r.expired)return out(true);msg($('authMsg'),r.error,'err');return}
+  const st=r.stats;
+  $('aStats').innerHTML=[['Users',st.users],['Registrations',st.registrations],['Paid',st.paid],['Revenue Rs',st.revenue_inr]].map(x=>`<div class="reg" style="flex:1;min-width:120px;text-align:center"><b style="font-size:22px">${esc(x[1])}</b><small>${x[0]}</small></div>`).join('');
+  $('aUsers').innerHTML=r.users.map(u=>`<div class="reg"><div class="row"><b>${esc(u.name)}</b><span class="pill ${u.role==='admin'?'PAID':'PENDING'}">${esc(u.role)}</span></div><small>${esc(u.email)} &middot; ${esc(u.college||'')}</small></div>`).join('')||'<div class="note">No users</div>';
+  $('aRegs').innerHTML=r.registrations.map(x=>`<div class="reg"><div class="row"><b>${esc(x.event)}</b><span class="pill ${esc(x.status)}">${esc(x.status)}</span></div><small>${esc(x.reg_id)} &middot; ${esc(x.user_id)} &middot; Rs ${esc(x.amount_inr)}</small></div>`).join('')||'<div class="note">No registrations</div>';
 }
 async function loadRegs(){
   const r=await api('myRegistrations');
@@ -128,9 +151,9 @@ async function pay(regId,btn){
 }
 async function out(expired){
   if(!expired&&token)try{await api('logout')}catch(e){}
-  token='';localStorage.removeItem('y27_token');show(false);msg($('authMsg'),expired?'Session expired. Log in again.':'')
+  token='';localStorage.removeItem('y27_token');show(false,false);msg($('authMsg'),expired?'Session expired. Log in again.':'')
 }
-$('bOut').onclick=()=>out(false);
+$('bOut').onclick=()=>out(false);$('bAOut').onclick=()=>out(false);
 (async()=>{if(!token)return;try{const r=await api('me');if(r.ok)await enter(r.user);else out(true)}catch(e){}})();
 </script>
 </body>
