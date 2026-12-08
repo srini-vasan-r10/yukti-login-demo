@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>YUKTI '27 | Login demo</title>
+<style>
+:root{--bg:#0b0a14;--card:#15132a;--line:#2a2750;--ac:#f5b942;--ac2:#7c5cff;--tx:#eceaff;--mut:#9a97c4;--ok:#3ddc97;--bad:#ff6b6b}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,Segoe UI,Roboto,sans-serif;background:radial-gradient(1200px 600px at 20% -10%,#241d55 0,transparent 60%),var(--bg);color:var(--tx);min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:24px 14px}
+h1{margin:6px 0 2px;font-size:28px;letter-spacing:.5px}
+h1 b{color:var(--ac)}
+.sub{color:var(--mut);margin:0 0 20px;font-size:14px}
+.card{width:100%;max-width:440px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:22px;box-shadow:0 10px 40px #0008}
+.tabs{display:flex;gap:6px;margin-bottom:16px}
+.tabs button{flex:1;background:transparent;border:1px solid var(--line);color:var(--mut);padding:10px;border-radius:10px;font-weight:600;cursor:pointer}
+.tabs button.on{background:var(--ac2);color:#fff;border-color:var(--ac2)}
+label{display:block;font-size:12px;color:var(--mut);margin:12px 0 4px}
+input,select,textarea{width:100%;padding:11px 12px;border-radius:10px;border:1px solid var(--line);background:#0e0c20;color:var(--tx);font-size:15px}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--ac2)}
+.btn{width:100%;margin-top:16px;padding:12px;border:0;border-radius:10px;background:var(--ac);color:#1a1405;font-weight:700;font-size:15px;cursor:pointer}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.alt{background:transparent;border:1px solid var(--line);color:var(--tx);margin-top:10px}
+.msg{margin-top:12px;font-size:14px;min-height:18px}
+.msg.err{color:var(--bad)}.msg.ok{color:var(--ok)}
+.row{display:flex;justify-content:space-between;gap:8px;align-items:center}
+.hi{font-size:20px;font-weight:700;margin:0}
+.pill{display:inline-block;padding:3px 9px;border-radius:99px;font-size:12px;font-weight:700}
+.pill.PENDING{background:#4a3b10;color:var(--ac)}.pill.PAID{background:#10402b;color:var(--ok)}
+.reg{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px}
+.reg small{color:var(--mut);display:block;margin-top:4px}
+.note{background:#1d1a3d;border:1px dashed var(--line);border-radius:10px;padding:10px;font-size:13px;color:var(--mut);margin-top:12px}
+hr{border:0;border-top:1px solid var(--line);margin:18px 0}
+.hide{display:none}
+</style>
+</head>
+<body>
+<h1>YUKTI <b>'27</b></h1>
+<p class="sub">Login system demo &middot; Apps Script + Google Sheet</p>
+
+<div class="card" id="auth">
+  <div class="tabs"><button id="tLogin" class="on">Log in</button><button id="tSignup">Sign up</button></div>
+  <form id="fLogin">
+    <label>Email</label><input id="lEmail" type="email" autocomplete="email" required>
+    <label>Password</label><input id="lPass" type="password" autocomplete="current-password" required>
+    <button class="btn" id="bLogin">Log in</button>
+  </form>
+  <form id="fSignup" class="hide">
+    <label>Full name</label><input id="sName" required maxlength="80">
+    <label>Email</label><input id="sEmail" type="email" autocomplete="email" required>
+    <label>Phone</label><input id="sPhone" type="tel" maxlength="15">
+    <label>College</label><input id="sCollege" maxlength="100">
+    <label>Password (min 8 characters)</label><input id="sPass" type="password" autocomplete="new-password" minlength="8" required>
+    <button class="btn" id="bSignup">Create account</button>
+  </form>
+  <div class="msg" id="authMsg"></div>
+</div>
+
+<div class="card hide" id="dash">
+  <div class="row"><p class="hi" id="hello"></p><button class="btn alt" id="bOut" style="width:auto;margin:0;padding:8px 14px">Log out</button></div>
+  <hr>
+  <b>Register for an event</b>
+  <form id="fReg">
+    <label>Event</label>
+    <select id="rEvent"><option>Management Arena</option><option>Cultural Arena</option><option>Hackathon</option></select>
+    <label>Team members (names, optional)</label><textarea id="rTeam" rows="2" maxlength="300"></textarea>
+    <button class="btn" id="bReg">Register</button>
+  </form>
+  <div class="msg" id="regMsg"></div>
+  <hr>
+  <b>My registrations</b>
+  <div id="list"></div>
+  <div class="note" id="rzNote"></div>
+</div>
+
+<script src="config.js"></script>
+<script src="https://checkout.razorpay.com/v1/checkout.js" async></script>
+<script>
+const $=id=>document.getElementById(id);
+let token=localStorage.getItem('y27_token')||'';
+let rzReady=false,rzKey='';
+async function api(action,data){
+  const r=await fetch(window.YUKTI_API,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(Object.assign({action,token},data||{}))});
+  return r.json();
+}
+function msg(el,t,cls){el.textContent=t||'';el.className='msg '+(cls||'')}
+function show(on){$('auth').classList.toggle('hide',on);$('dash').classList.toggle('hide',!on)}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+$('tLogin').onclick=()=>{$('fLogin').classList.remove('hide');$('fSignup').classList.add('hide');$('tLogin').classList.add('on');$('tSignup').classList.remove('on');msg($('authMsg'))}
+$('tSignup').onclick=()=>{$('fSignup').classList.remove('hide');$('fLogin').classList.add('hide');$('tSignup').classList.add('on');$('tLogin').classList.remove('on');msg($('authMsg'))}
+async function submitAuth(btn,action,data){
+  btn.disabled=true;msg($('authMsg'),'Please wait...');
+  try{const r=await api(action,data);
+    if(!r.ok){msg($('authMsg'),r.error,'err');return}
+    token=r.token;localStorage.setItem('y27_token',token);await enter(r.user);
+  }catch(e){msg($('authMsg'),'Network error. Try again.','err')}finally{btn.disabled=false}
+}
+$('fLogin').onsubmit=e=>{e.preventDefault();submitAuth($('bLogin'),'login',{email:$('lEmail').value,password:$('lPass').value})}
+$('fSignup').onsubmit=e=>{e.preventDefault();submitAuth($('bSignup'),'signup',{name:$('sName').value,email:$('sEmail').value,phone:$('sPhone').value,college:$('sCollege').value,password:$('sPass').value})}
+async function enter(user){
+  $('hello').textContent='Hi, '+user.name;show(true);await loadRegs();
+}
+async function loadRegs(){
+  const r=await api('myRegistrations');
+  if(!r.ok){if(r.expired)return out(true);return}
+  rzReady=r.razorpay_ready;rzKey=r.razorpay_key_id;
+  $('rzNote').textContent=rzReady?'Razorpay TEST mode is on. Use Razorpay test card details only.':'Razorpay test keys are not added yet, so the Pay button is off. Registration and login work.';
+  $('list').innerHTML=r.registrations.length?r.registrations.map(x=>`<div class="reg"><div class="row"><b>${esc(x.event)}</b><span class="pill ${esc(x.status)}">${esc(x.status)}</span></div><small>${esc(x.reg_id)} &middot; Rs ${esc(x.amount_inr)}${x.delegate_id?' &middot; ID '+esc(x.delegate_id):''}</small>${x.status==='PENDING'?`<button class="btn alt" data-pay="${esc(x.reg_id)}" ${rzReady?'':'disabled'}>Pay Rs ${esc(x.amount_inr)} (test)</button>`:''}</div>`).join(''):'<div class="note">No registrations yet.</div>';
+  document.querySelectorAll('[data-pay]').forEach(b=>b.onclick=()=>pay(b.dataset.pay,b));
+}
+$('fReg').onsubmit=async e=>{
+  e.preventDefault();$('bReg').disabled=true;msg($('regMsg'),'Saving...');
+  try{const r=await api('register',{event:$('rEvent').value,team_members:$('rTeam').value});
+    if(!r.ok){if(r.expired)return out(true);msg($('regMsg'),r.error,'err')}
+    else{msg($('regMsg'),'Saved. Registration '+r.reg_id+' is pending payment.','ok');$('rTeam').value='';await loadRegs()}
+  }catch(e){msg($('regMsg'),'Network error. Try again.','err')}finally{$('bReg').disabled=false}
+}
+async function pay(regId,btn){
+  btn.disabled=true;
+  try{const o=await api('createOrder',{reg_id:regId});
+    if(!o.ok){msg($('regMsg'),o.error,'err');btn.disabled=false;return}
+    new Razorpay({key:o.key_id,amount:o.amount,currency:o.currency,order_id:o.order_id,name:"YUKTI '27",description:'Test payment',
+      handler:async res=>{msg($('regMsg'),'Verifying payment...');
+        const v=await api('verifyPayment',res);
+        if(v.ok){msg($('regMsg'),'Paid. Your delegate ID is '+v.delegate_id,'ok');await loadRegs()}else msg($('regMsg'),v.error,'err')},
+      modal:{ondismiss:()=>{btn.disabled=false}}}).open();
+  }catch(e){msg($('regMsg'),'Network error. Try again.','err');btn.disabled=false}
+}
+async function out(expired){
+  if(!expired&&token)try{await api('logout')}catch(e){}
+  token='';localStorage.removeItem('y27_token');show(false);msg($('authMsg'),expired?'Session expired. Log in again.':'')
+}
+$('bOut').onclick=()=>out(false);
+(async()=>{if(!token)return;try{const r=await api('me');if(r.ok)await enter(r.user);else out(true)}catch(e){}})();
+</script>
+</body>
+</html>
